@@ -1,0 +1,4 @@
+# build output and downloaded NuGet packages (recreated by build.ps1 / restore.ps1)
+bin/
+lib/
+pkg/
