@@ -12,14 +12,8 @@ using LibreHardwareMonitor.Hardware;
 
 namespace ThermoControl
 {
-    public sealed class MainForm : Form
+    public sealed class MainForm : CarbonForm
     {
-        sealed class Row
-        {
-            public string Id, Label, Value, Min, Max, Tip, Group;
-            public int Image = -1;
-        }
-
         static readonly Regex PerCoreVid = new Regex(@"^Core #\d+ VID$", RegexOptions.Compiled);
         static readonly Regex NotLiveTemp = new Regex(@"Limit|Resolution|Warning Temperature|Critical Temperature", RegexOptions.Compiled);
         static readonly string[] ChartTypes = { "Temperature", "Fan", "Voltage", "Load", "Power", "Clock", "Control" };
@@ -29,33 +23,33 @@ namespace ThermoControl
         readonly HardwareMonitor monitor = new HardwareMonitor();
         readonly Dictionary<string, Ring> history = new Dictionary<string, Ring>();
         readonly HashSet<string> chartChecked = new HashSet<string>();
-        readonly List<string> chartIds = new List<string>();
         List<Reading> last = new List<Reading>();
         Dictionary<string, Reading> lastById = new Dictionary<string, Reading>();
         readonly Dictionary<string, FanRule> rules = new Dictionary<string, FanRule>();
+        readonly Dictionary<string, SensorCurve> curves = new Dictionary<string, SensorCurve>();   // by temperature id
         readonly List<string> speedIds = new List<string>();
         readonly Dictionary<string, CheckBox> speedChecks = new Dictionary<string, CheckBox>();
-        readonly Dictionary<string, NumericUpDown> speedSpins = new Dictionary<string, NumericUpDown>();
+        readonly Dictionary<string, LedSpin> speedSpins = new Dictionary<string, LedSpin>();
         Panel pnlSpeeds;
         bool syncingSpeeds, warnedFanControl;
-        bool pending, infoBuilt, chartDefaultsDone, fillingChartList;
+        bool pending, infoBuilt, chartDefaultsDone;
         float scale = 1f;
         string trayText = "";
         Color trayColor = Color.Empty;
         Icon trayIcon;
 
-        TabControl tabs;
-        TabPage pgReadings, pgAll, pgCharts, pgInfo;
+        CarbonTabs tabs;
+        CarbonPanel pgReadings, pgAll, pgCharts, pgInfo;
         TextBox logBox, infoBox;
-        Button btnMinimize, btnConfigure;
+        LedButton btnMinimize, btnConfigure;
         CheckBox chkAuto;
         Label lblCpu, lblCpuPct, footer;
         CpuBars cpuBars;
-        Panel pnlFans, pnlTemps;
-        ListView lvFans, lvTemps, lvAll;
+        ScreenFrame logFrame, speedsFrame;
+        ScreenList lvFans, lvTemps, lvAll;
         ColumnsBox voltBox;
-        ComboBox cbChartType;
-        CheckedListBox clbChart;
+        LedCombo cbChartType;
+        ScreenList clbChart;
         ChartPanel chart;
         NotifyIcon tray;
         ImageList icons;
@@ -66,18 +60,18 @@ namespace ThermoControl
         public MainForm()
         {
             Text = "ThermoControl " + Program.Version;
-            Font = new Font("Tahoma", 8.25f);
+            Font = new Font("Bahnschrift", 8.5f);
             AutoScaleMode = AutoScaleMode.None;
             using (Graphics g = CreateGraphics()) scale = g.DpiX / 96f;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-            ClientSize = new Size(S(settings.GetInt("width", 440)), S(settings.GetInt("height", 680)));
+            ClientSize = new Size(S(settings.GetInt("width", 480)), S(settings.GetInt("height", 720)));
             LoadRules();
-            MinimumSize = new Size(S(380), S(420));
+            MinimumSize = new Size(S(420), S(500));
             RestorePosition();
 
             icons = Art.TrendIcons(S(16));
-            tip = new ToolTip();
+            tip = Theme.Tips();
 
             BuildUi();
             BuildTray();
@@ -85,7 +79,7 @@ namespace ThermoControl
             string[] args = Environment.GetCommandLineArgs();
             int tabIndex;
             for (int i = 1; i + 1 < args.Length; i++)
-                if (args[i] == "--tab" && int.TryParse(args[i + 1], out tabIndex) && tabIndex >= 0 && tabIndex < tabs.TabCount)
+                if (args[i] == "--tab" && int.TryParse(args[i + 1], out tabIndex) && tabIndex >= 0 && tabIndex < tabs.Pages.Count)
                     tabs.SelectedIndex = tabIndex;
 
             monitor.IntervalMs = Math.Max(1, settings.GetInt("interval", 1)) * 1000;
@@ -110,25 +104,25 @@ namespace ThermoControl
         {
             SuspendLayout();
 
-            tabs = new TabControl();
+            tabs = new CarbonTabs();
             tabs.Dock = DockStyle.Fill;
-            pgReadings = NewPage("Readings");
-            pgAll = NewPage("All sensors");
-            pgCharts = NewPage("Charts");
-            pgInfo = NewPage("Info");
-            tabs.TabPages.AddRange(new TabPage[] { pgReadings, pgAll, pgCharts, pgInfo });
+            pgReadings = tabs.AddPage("Readings");
+            pgAll = tabs.AddPage("All sensors");
+            pgCharts = tabs.AddPage("Charts");
+            pgInfo = tabs.AddPage("Info");
             tabs.SelectedIndexChanged += delegate { RefreshSelectedTab(); };
 
             footer = new Label();
             footer.Dock = DockStyle.Bottom;
-            footer.Height = S(18);
-            footer.BorderStyle = BorderStyle.Fixed3D;
+            footer.Height = S(20);
+            footer.BackColor = Color.Transparent;
+            footer.ForeColor = Theme.Engraving;
             footer.TextAlign = ContentAlignment.MiddleCenter;
-            footer.Text = "ThermoControl " + Program.Version + " - sensors by LibreHardwareMonitor";
+            footer.Text = ("ThermoControl " + Program.Version + " - sensors by LibreHardwareMonitor").ToUpperInvariant();
 
-            Panel host = new Panel();
+            CarbonPanelHost host = new CarbonPanelHost();
             host.Dock = DockStyle.Fill;
-            host.Padding = new Padding(S(4), S(4), S(4), S(2));
+            host.Padding = new Padding(S(6), S(6), S(6), 0);
             host.Controls.Add(tabs);
 
             Controls.Add(host);
@@ -139,54 +133,56 @@ namespace ThermoControl
             logBox.Multiline = true;
             logBox.ReadOnly = true;
             logBox.ScrollBars = ScrollBars.Vertical;
-            logBox.BackColor = SystemColors.Window;
             logBox.WordWrap = false;
+            logBox.Font = Theme.Digits;
+            logFrame = new ScreenFrame(logBox);
 
-            btnMinimize = new Button();
+            btnMinimize = new LedButton();
             btnMinimize.Text = "Minimize";
             btnMinimize.Click += delegate { WindowState = FormWindowState.Minimized; };
 
-            btnConfigure = new Button();
+            btnConfigure = new LedButton();
             btnConfigure.Text = "Configure";
             btnConfigure.Click += delegate { ShowConfig(); };
 
-            chkAuto = new CheckBox();
+            chkAuto = new LedCheck();
             chkAuto.Text = "Automatic fan speed";
-            chkAuto.CheckAlign = ContentAlignment.TopLeft;
-            chkAuto.TextAlign = ContentAlignment.TopLeft;
             chkAuto.Checked = settings.GetBool("auto", false);
             chkAuto.CheckedChanged += delegate
             {
                 settings.Set("auto", chkAuto.Checked);
                 settings.Save();
-                foreach (FanRule r in rules.Values) r.ResetHysteresis();
+                foreach (SensorCurve c in curves.Values) c.ResetHysteresis();
                 ApplyFanControl();
                 SyncSpeeds();
             };
-            tip.SetToolTip(chkAuto, "On: ticked fans follow their temperature curve (Configure).\nOff: ticked fans hold the percentage set below.");
+            tip.SetToolTip(chkAuto, "On: ticked fans follow the sensor curves they are assigned to (Configure).\nOff: ticked fans hold the percentage set below.");
 
             pnlSpeeds = new Panel();
-            pnlSpeeds.BorderStyle = BorderStyle.Fixed3D;
             pnlSpeeds.AutoScroll = true;
+            speedsFrame = new ScreenFrame(pnlSpeeds);
 
             lblCpu = new Label();
-            lblCpu.Text = "CPU Usage";
+            lblCpu.Text = "CPU USAGE";
             lblCpu.TextAlign = ContentAlignment.MiddleLeft;
+            lblCpu.BackColor = Color.Transparent;
+            lblCpu.ForeColor = Theme.Engraving;
             lblCpuPct = new Label();
             lblCpuPct.TextAlign = ContentAlignment.MiddleRight;
+            lblCpuPct.BackColor = Color.Transparent;
+            lblCpuPct.Font = Theme.Digits;
             cpuBars = new CpuBars();
 
-            lvFans = MakeList(false);
-            lvTemps = MakeList(true);
-            pnlFans = Sunken(lvFans);
-            pnlTemps = Sunken(lvTemps);
+            lvFans = new ScreenList();
+            lvTemps = new ScreenList();
+            lvTemps.Images = icons;
 
-            ContextMenuStrip tempMenu = new ContextMenuStrip();
+            ContextMenuStrip tempMenu = Theme.Menu();
             ToolStripMenuItem miTray = new ToolStripMenuItem("Show in tray icon");
             miTray.Click += delegate
             {
-                if (lvTemps.SelectedItems.Count == 0) return;
-                settings.Set("tray", lvTemps.SelectedItems[0].Name);
+                if (lvTemps.SelectedId == null) return;
+                settings.Set("tray", lvTemps.SelectedId);
                 settings.Save();
                 UpdateTray();
             };
@@ -197,53 +193,44 @@ namespace ThermoControl
 
             pgReadings.Controls.AddRange(new Control[]
             {
-                logBox, btnMinimize, btnConfigure, chkAuto, lblCpu, cpuBars, lblCpuPct, pnlFans, pnlSpeeds, pnlTemps, voltBox
+                logFrame, btnMinimize, btnConfigure, chkAuto, lblCpu, cpuBars, lblCpuPct, lvFans, speedsFrame, lvTemps, voltBox
             });
             pgReadings.Resize += delegate { LayoutReadings(); };
 
             // ---- All sensors
-            lvAll = new ListView();
-            lvAll.View = View.Details;
-            lvAll.FullRowSelect = true;
+            lvAll = new ScreenList();
             lvAll.Dock = DockStyle.Fill;
-            lvAll.ShowGroups = true;
-            lvAll.HideSelection = false;
-            lvAll.Columns.Add("Sensor", S(190));
-            lvAll.Columns.Add("Value", S(72));
-            lvAll.Columns.Add("Min", S(64));
-            lvAll.Columns.Add("Max", S(64));
-            SetDoubleBuffered(lvAll);
-            pgAll.Padding = new Padding(S(4));
+            lvAll.Titles = new string[] { "Sensor", "Value", "Min", "Max" };
+            lvAll.ColumnWidths = new int[] { S(78), S(70), S(70) };
+            pgAll.Padding = new Padding(S(10), S(20), S(10), S(20));
             pgAll.Controls.Add(lvAll);
 
             // ---- Charts
-            Panel left = new Panel();
+            CarbonPanelHost left = new CarbonPanelHost();
             left.Dock = DockStyle.Left;
-            left.Width = S(150);
-            left.Padding = new Padding(0, 0, S(4), 0);
-            cbChartType = new ComboBox();
-            cbChartType.DropDownStyle = ComboBoxStyle.DropDownList;
+            left.Width = S(156);
+            left.Padding = new Padding(0, 0, S(6), 0);
+            cbChartType = new LedCombo();
             cbChartType.Dock = DockStyle.Top;
+            cbChartType.Height = S(24);
             cbChartType.Items.AddRange(ChartTypeNames);
             cbChartType.SelectedIndex = 0;
-            cbChartType.SelectedIndexChanged += delegate { chartIds.Clear(); UpdateChart(); };
-            clbChart = new CheckedListBox();
+            cbChartType.SelectedIndexChanged += delegate { UpdateChart(); };
+            clbChart = new ScreenList();
             clbChart.Dock = DockStyle.Fill;
-            clbChart.CheckOnClick = true;
-            clbChart.IntegralHeight = false;
-            clbChart.ItemCheck += delegate(object s, ItemCheckEventArgs e)
+            clbChart.Checkable = true;
+            clbChart.CheckChanged += delegate(int i)
             {
-                if (fillingChartList) return;
-                string id = chartIds[e.Index];
-                if (e.NewValue == CheckState.Checked) chartChecked.Add(id); else chartChecked.Remove(id);
-                BeginInvoke(new MethodInvoker(UpdateChart));
+                string id = clbChart.Rows[i].Id;
+                if (clbChart.Rows[i].Checked) chartChecked.Add(id); else chartChecked.Remove(id);
+                UpdateChart();
             };
             left.Controls.Add(clbChart);
             left.Controls.Add(cbChartType);
             chart = new ChartPanel();
             chart.Dock = DockStyle.Fill;
             chart.Font = Font;
-            pgCharts.Padding = new Padding(S(4));
+            pgCharts.Padding = new Padding(S(10), S(20), S(10), S(20));
             pgCharts.Controls.Add(chart);
             pgCharts.Controls.Add(left);
 
@@ -252,123 +239,68 @@ namespace ThermoControl
             infoBox.Multiline = true;
             infoBox.ReadOnly = true;
             infoBox.ScrollBars = ScrollBars.Vertical;
-            infoBox.Dock = DockStyle.Fill;
-            infoBox.BackColor = SystemColors.Window;
-            pgInfo.Padding = new Padding(S(4));
-            pgInfo.Controls.Add(infoBox);
+            ScreenFrame infoFrame = new ScreenFrame(infoBox);
+            infoFrame.Dock = DockStyle.Fill;
+            pgInfo.Padding = new Padding(S(10), S(20), S(10), S(20));
+            pgInfo.Controls.Add(infoFrame);
 
             ResumeLayout(true);
             LayoutReadings();
         }
 
-        TabPage NewPage(string title)
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            TabPage p = new TabPage(title);
-            p.UseVisualStyleBackColor = false;
-            p.BackColor = SystemColors.Control;
-            return p;
-        }
-
-        ListView MakeList(bool withIcons)
-        {
-            ListView lv = new ListView();
-            lv.View = View.Details;
-            lv.HeaderStyle = ColumnHeaderStyle.None;
-            lv.BorderStyle = BorderStyle.None;
-            lv.BackColor = SystemColors.Control;
-            lv.FullRowSelect = true;
-            lv.MultiSelect = false;
-            lv.ShowItemToolTips = true;
-            lv.Dock = DockStyle.Fill;
-            lv.Columns.Add("", S(110));
-            lv.Columns.Add("", S(60));
-            if (withIcons) lv.SmallImageList = icons;
-            lv.Resize += delegate { FitColumns(lv); };
-            SetDoubleBuffered(lv);
-            return lv;
-        }
-
-        Panel Sunken(Control inner)
-        {
-            Panel p = new Panel();
-            p.BorderStyle = BorderStyle.Fixed3D;
-            p.Padding = new Padding(S(2));
-            p.Controls.Add(inner);
-            return p;
-        }
-
-        static void SetDoubleBuffered(Control c)
-        {
-            PropertyInfo pi = typeof(Control).GetProperty("DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (pi != null) pi.SetValue(c, true, null);
+            return tabs.CycleKey(keyData) || base.ProcessCmdKey(ref msg, keyData);
         }
 
         void LayoutReadings()
         {
             if (voltBox == null) return;
             Size cs = pgReadings.ClientSize;
-            int m = S(6);
-            int rightW = S(108);
-            int leftW = cs.Width - rightW - 3 * m;
+            int mx = S(10), my = S(20), m = S(6);     // my keeps the content clear of the screws
+            int rightW = S(116);
+            int leftW = cs.Width - rightW - 2 * mx - m;
             if (leftW < 50) return;
 
-            logBox.SetBounds(m, m, leftW, S(58));
-            int y = m + S(58) + S(5);
-            lblCpu.SetBounds(m, y, S(62), S(16));
-            lblCpuPct.SetBounds(m + leftW - S(44), y, S(44), S(16));
-            cpuBars.SetBounds(m + S(62), y, leftW - S(62) - S(46), S(16));
+            logFrame.SetBounds(mx, my, leftW, S(74));
+            int y = my + S(74) + S(5);
+            lblCpu.SetBounds(mx, y, S(66), S(18));
+            lblCpuPct.SetBounds(mx + leftW - S(54), y, S(54), S(18));
+            cpuBars.SetBounds(mx + S(66), y, leftW - S(66) - S(56), S(18));
 
-            int rx = m + leftW + m;
-            btnMinimize.SetBounds(rx, m, rightW, S(24));
-            btnConfigure.SetBounds(rx, m + S(28), rightW, S(24));
-            chkAuto.SetBounds(rx + S(4), m + S(57), rightW - S(4), S(30));
+            int rx = mx + leftW + m;
+            btnMinimize.SetBounds(rx, my - S(4), rightW, S(32));
+            btnConfigure.SetBounds(rx, my + S(30), rightW, S(32));
+            chkAuto.SetBounds(rx + S(4), my + S(65), rightW - S(4), S(34));
 
-            int top = y + S(16) + S(6);
+            int top = y + S(18) + S(8);
             int vh = voltBox.PreferredHeightFor(voltBox.ItemCount);
             int maxVh = (cs.Height - top) / 2;
             if (vh > maxVh) vh = maxVh;
-            int midH = cs.Height - top - vh - 2 * m;
+            int midH = cs.Height - top - vh - m - my;
             if (midH < S(40)) midH = S(40);
-            int half = (cs.Width - 3 * m) / 2;
+            int half = (cs.Width - 2 * mx - m) / 2;
             if (speedIds.Count == 0)
             {
-                pnlSpeeds.Visible = false;
-                pnlFans.SetBounds(m, top, half, midH);
+                speedsFrame.Visible = false;
+                lvFans.SetBounds(mx, top, half, midH);
             }
             else
             {
-                int fansH = Math.Max(S(40), lvFans.Items.Count * S(17) + S(10));
-                int speedsH = speedIds.Count * S(22) + S(10);
+                int fansH = Math.Max(S(40), lvFans.Rows.Count * lvFans.RowHeight + S(8));
+                int speedsH = speedIds.Count * S(22) + S(12);
                 if (fansH + m + speedsH > midH)
                 {
                     // not enough room: fans keep at most half, the speeds panel scrolls
                     fansH = Math.Min(fansH, Math.Max(S(40), midH - m - Math.Min(speedsH, midH / 2)));
                 }
                 else fansH = midH - m - speedsH;
-                pnlFans.SetBounds(m, top, half, fansH);
-                pnlSpeeds.SetBounds(m, top + fansH + m, half, midH - fansH - m);
-                pnlSpeeds.Visible = true;
+                lvFans.SetBounds(mx, top, half, fansH);
+                speedsFrame.SetBounds(mx, top + fansH + m, half, midH - fansH - m);
+                speedsFrame.Visible = true;
             }
-            pnlTemps.SetBounds(2 * m + half, top, cs.Width - 3 * m - half, midH);
-            voltBox.SetBounds(m, top + midH + m, cs.Width - 2 * m, vh);
-        }
-
-        void FitColumns(ListView lv)
-        {
-            if (lv.Columns.Count < 2) return;
-            int w0 = S(30);
-            foreach (ListViewItem it in lv.Items)
-            {
-                int w = TextRenderer.MeasureText(it.Text, lv.Font).Width;
-                if (w > w0) w0 = w;
-            }
-            w0 += lv.SmallImageList != null ? S(24) : S(8);
-            int client = lv.ClientSize.Width;
-            int minValue = S(58);
-            if (w0 > client - minValue) w0 = Math.Max(S(40), client - minValue);
-            int w1 = Math.Max(S(30), client - w0 - 1);
-            if (lv.Columns[0].Width != w0) lv.Columns[0].Width = w0;
-            if (lv.Columns[1].Width != w1) lv.Columns[1].Width = w1;
+            lvTemps.SetBounds(mx + half + m, top, cs.Width - 2 * mx - m - half, midH);
+            voltBox.SetBounds(mx, top + midH + m, cs.Width - 2 * mx, vh);
         }
 
         // ---------------------------------------------------------------- tray
@@ -378,7 +310,7 @@ namespace ThermoControl
             tray = new NotifyIcon();
             tray.Icon = Icon;
             tray.Text = "ThermoControl";
-            ContextMenuStrip menu = new ContextMenuStrip();
+            ContextMenuStrip menu = Theme.Menu();
             ToolStripMenuItem show = new ToolStripMenuItem("Show ThermoControl");
             show.Font = new Font(show.Font, FontStyle.Bold);
             show.Click += delegate { RestoreWindow(); };
@@ -472,9 +404,9 @@ namespace ThermoControl
 
         void RefreshSelectedTab()
         {
-            if (tabs.SelectedTab == pgAll) UpdateAll();
-            else if (tabs.SelectedTab == pgCharts) UpdateChart();
-            else if (tabs.SelectedTab == pgInfo) BuildInfo();
+            if (tabs.SelectedPage == pgAll) UpdateAll();
+            else if (tabs.SelectedPage == pgCharts) UpdateChart();
+            else if (tabs.SelectedPage == pgInfo) BuildInfo();
         }
 
         static string Label(Reading r)
@@ -506,7 +438,7 @@ namespace ThermoControl
 
         void UpdateReadings()
         {
-            List<Row> temps = new List<Row>(), fans = new List<Row>();
+            List<ScreenRow> temps = new List<ScreenRow>(), fans = new List<ScreenRow>();
             List<string[]> volts = new List<string[]>();
             List<float> cores = new List<float>();
             float? total = null;
@@ -519,20 +451,20 @@ namespace ThermoControl
                 {
                     // thresholds and unconnected probes are not live temperatures; they stay in "All sensors"
                     if (NotLiveTemp.IsMatch(r.Name) || r.Value.Value == 0f) continue;
-                    Row row = new Row();
+                    ScreenRow row = new ScreenRow();
                     row.Id = r.Id;
-                    row.Label = Label(r) + ":";
-                    row.Value = Fmt.Value(r.Type, r.Value, true);
+                    row.Text = Label(r);
+                    row.Values = new string[] { Fmt.Value(r.Type, r.Value, true) };
                     row.Image = Trend(r);
                     row.Tip = r.Hardware + " - " + r.Name;
                     temps.Add(row);
                 }
                 else if (type == "Fan")
                 {
-                    Row row = new Row();
+                    ScreenRow row = new ScreenRow();
                     row.Id = r.Id;
-                    row.Label = Label(r) + ":";
-                    row.Value = Fmt.Value(r.Type, r.Value, true);
+                    row.Text = Label(r);
+                    row.Values = new string[] { Fmt.Value(r.Type, r.Value, true) };
                     row.Tip = r.Hardware + " - " + r.Name;
                     fans.Add(row);
                 }
@@ -548,95 +480,39 @@ namespace ThermoControl
                 }
             }
 
-            SyncList(lvTemps, temps);
-            SyncList(lvFans, fans);
-            bool relayout = volts.Count != voltBox.ItemCount;
+            lvTemps.SetRows(temps);
+            bool moreFans = fans.Count != lvFans.Rows.Count;
+            lvFans.SetRows(fans);
+            bool relayout = moreFans || volts.Count != voltBox.ItemCount;
             voltBox.SetItems(volts);
             if (relayout) LayoutReadings();
             cpuBars.SetValues(cores.ToArray());
             lblCpuPct.Text = total.HasValue ? total.Value.ToString("F1", CultureInfo.InvariantCulture) + "%" : "";
         }
 
-        void SyncList(ListView lv, List<Row> rows)
-        {
-            bool same = lv.Items.Count == rows.Count;
-            if (same)
-                for (int i = 0; i < rows.Count; i++)
-                    if (lv.Items[i].Name != rows[i].Id) { same = false; break; }
-
-            if (!same)
-            {
-                lv.BeginUpdate();
-                lv.Items.Clear();
-                foreach (Row row in rows)
-                {
-                    ListViewItem it = new ListViewItem(row.Label, row.Image);
-                    it.Name = row.Id;
-                    it.SubItems.Add(row.Value);
-                    it.ToolTipText = row.Tip;
-                    lv.Items.Add(it);
-                }
-                FitColumns(lv);
-                lv.EndUpdate();
-                return;
-            }
-
-            for (int i = 0; i < rows.Count; i++)
-            {
-                ListViewItem it = lv.Items[i];
-                Row row = rows[i];
-                if (it.SubItems[1].Text != row.Value) it.SubItems[1].Text = row.Value;
-                if (it.ImageIndex != row.Image) it.ImageIndex = row.Image;
-            }
-        }
-
         void UpdateAll()
         {
-            bool same = lvAll.Items.Count == last.Count;
-            if (same)
-                for (int i = 0; i < last.Count; i++)
-                    if (lvAll.Items[i].Name != last[i].Id) { same = false; break; }
-
-            if (!same)
+            List<ScreenRow> rows = new List<ScreenRow>();
+            string group = null;
+            foreach (Reading r in last)
             {
-                lvAll.BeginUpdate();
-                lvAll.Items.Clear();
-                lvAll.Groups.Clear();
-                Dictionary<string, ListViewGroup> groups = new Dictionary<string, ListViewGroup>();
-                foreach (Reading r in last)
+                if (r.Group != group)
                 {
-                    ListViewGroup g;
-                    if (!groups.TryGetValue(r.Group, out g))
-                    {
-                        g = new ListViewGroup(r.Group);
-                        groups[r.Group] = g;
-                        lvAll.Groups.Add(g);
-                    }
-                    ListViewItem it = new ListViewItem(r.Name + "  [" + r.TypeName + "]");
-                    it.Name = r.Id;
-                    it.Group = g;
-                    it.SubItems.Add(Fmt.Value(r.Type, r.Value, false));
-                    it.SubItems.Add(Fmt.Value(r.Type, r.Min, false));
-                    it.SubItems.Add(Fmt.Value(r.Type, r.Max, false));
-                    lvAll.Items.Add(it);
+                    group = r.Group;
+                    ScreenRow head = new ScreenRow();
+                    head.Id = "group:" + group;
+                    head.Text = group;
+                    head.Header = true;
+                    rows.Add(head);
                 }
-                lvAll.EndUpdate();
-                return;
+                ScreenRow row = new ScreenRow();
+                row.Id = r.Id;
+                row.Text = r.Name + "  [" + r.TypeName + "]";
+                row.Tip = row.Text;
+                row.Values = new string[] { Fmt.Value(r.Type, r.Value, false), Fmt.Value(r.Type, r.Min, false), Fmt.Value(r.Type, r.Max, false) };
+                rows.Add(row);
             }
-
-            for (int i = 0; i < last.Count; i++)
-            {
-                Reading r = last[i];
-                ListViewItem it = lvAll.Items[i];
-                SetSub(it, 1, Fmt.Value(r.Type, r.Value, false));
-                SetSub(it, 2, Fmt.Value(r.Type, r.Min, false));
-                SetSub(it, 3, Fmt.Value(r.Type, r.Max, false));
-            }
-        }
-
-        static void SetSub(ListViewItem it, int index, string text)
-        {
-            if (it.SubItems[index].Text != text) it.SubItems[index].Text = text;
+            lvAll.SetRows(rows);
         }
 
         void UpdateChart()
@@ -655,24 +531,17 @@ namespace ThermoControl
                     if (r.HwType.StartsWith("Gpu")) { chartChecked.Add(r.Id); break; }
             }
 
-            bool same = chartIds.Count == of.Count;
-            if (same)
-                for (int i = 0; i < of.Count; i++)
-                    if (chartIds[i] != of[i].Id) { same = false; break; }
-            if (!same)
+            List<ScreenRow> names = new List<ScreenRow>();
+            foreach (Reading r in of)
             {
-                fillingChartList = true;
-                clbChart.BeginUpdate();
-                clbChart.Items.Clear();
-                chartIds.Clear();
-                foreach (Reading r in of)
-                {
-                    chartIds.Add(r.Id);
-                    clbChart.Items.Add(Label(r), chartChecked.Contains(r.Id));
-                }
-                clbChart.EndUpdate();
-                fillingChartList = false;
+                ScreenRow row = new ScreenRow();
+                row.Id = r.Id;
+                row.Text = Label(r);
+                row.Tip = r.Hardware + " - " + r.Name;
+                row.Checked = chartChecked.Contains(r.Id);
+                names.Add(row);
             }
+            clbChart.SetRows(names);
 
             List<ChartSeries> series = new List<ChartSeries>();
             for (int i = 0; i < of.Count; i++)
@@ -732,6 +601,17 @@ namespace ThermoControl
                 FanRule r = FanRule.Parse(settings.Get("fan" + i, ""));
                 if (r != null) rules[r.Id] = r;
             }
+            int m = settings.GetInt("curves", -1);
+            if (m < 0)
+            {
+                foreach (SensorCurve c in SensorCurve.FromOldRules(rules.Values)) curves[c.TempId] = c;
+                return;
+            }
+            for (int i = 0; i < m; i++)
+            {
+                SensorCurve c = SensorCurve.Parse(settings.Get("curve" + i, ""));
+                if (c != null) curves[c.TempId] = c;
+            }
         }
 
         void SaveRules()
@@ -739,6 +619,9 @@ namespace ThermoControl
             int i = 0;
             foreach (FanRule r in rules.Values) settings.Set("fan" + (i++), r.Serialize());
             settings.Set("fans", i);
+            int j = 0;
+            foreach (SensorCurve c in curves.Values) settings.Set("curve" + (j++), c.Serialize());
+            settings.Set("curves", j);
             settings.Save();
         }
 
@@ -756,7 +639,15 @@ namespace ThermoControl
 
         bool UsesCurve(FanRule rule)
         {
-            return chkAuto.Checked && rule.TempId.Length > 0;
+            if (!chkAuto.Checked) return false;
+            foreach (SensorCurve c in curves.Values) if (c.Fans.Contains(rule.Id)) return true;
+            return false;
+        }
+
+        float? Temperature(string id)
+        {
+            Reading r;
+            return lastById.TryGetValue(id, out r) ? r.Value : null;
         }
 
         /// <summary>Computes the wanted duty of every managed fan and hands it to the monitor thread.</summary>
@@ -772,13 +663,7 @@ namespace ThermoControl
                     continue;
                 }
                 float target = rule.Manual;
-                if (UsesCurve(rule))
-                {
-                    Reading t;
-                    // a lost temperature sensor must never leave a fan slow
-                    if (lastById.TryGetValue(rule.TempId, out t) && t.Value.HasValue) target = rule.Evaluate(t.Value.Value);
-                    else target = 100f;
-                }
+                if (UsesCurve(rule)) target = SensorCurve.Demand(curves.Values, r.Id, Temperature) ?? target;
                 rule.Target = (float)Math.Round(Math.Max(0f, Math.Min(100f, target)));
                 monitor.SetTarget(r.Id, rule.Target);
             }
@@ -789,14 +674,10 @@ namespace ThermoControl
             if (warnedFanControl) return true;
             bool other = false;
             try { other = System.Diagnostics.Process.GetProcessesByName("FanControl").Length > 0; } catch { }
-            if (other)
-            {
-                DialogResult dr = MessageBox.Show(this,
+            if (other && !CarbonForm.Confirm(this,
                     "FanControl is running. If it controls the same fan, the two programs will fight over it.\n\n" +
-                    "Take control of this fan in ThermoControl anyway?",
-                    "ThermoControl", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-                if (dr != DialogResult.Yes) return false;
-            }
+                    "Take control of this fan in ThermoControl anyway?", scale))
+                return false;
             warnedFanControl = true;
             return true;
         }
@@ -808,23 +689,22 @@ namespace ThermoControl
             speedIds.Clear();
             speedChecks.Clear();
             speedSpins.Clear();
-            int w = pnlSpeeds.ClientSize.Width - System.Windows.Forms.SystemInformation.VerticalScrollBarWidth;
+            int w = speedsFrame.ClientSize.Width - 6 - System.Windows.Forms.SystemInformation.VerticalScrollBarWidth;
             if (w < S(120)) w = S(120);
             int y = S(3);
             foreach (Reading r in ctl)
             {
                 string id = r.Id;
-                CheckBox cb = new CheckBox();
+                LedCheck cb = new LedCheck();
                 cb.Text = Label(r);
                 cb.AutoEllipsis = true;
                 cb.SetBounds(S(4), y, w - S(62), S(20));
                 cb.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right;
                 tip.SetToolTip(cb, r.Hardware + " - " + r.Name + "\nTick to control this fan from ThermoControl.");
-                NumericUpDown nud = new NumericUpDown();
+                LedSpin nud = new LedSpin();
                 nud.Minimum = 0; nud.Maximum = 100;
                 nud.SetBounds(w - S(54), y, S(50), S(20));
                 nud.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-                nud.TextAlign = HorizontalAlignment.Right;
 
                 cb.CheckedChanged += delegate
                 {
@@ -841,7 +721,6 @@ namespace ThermoControl
                         if (!rule.Managed && lastById.TryGetValue(id, out now) && now.Value.HasValue)
                             rule.Manual = (float)Math.Round(now.Value.Value);   // start from the current speed, no jump
                         rule.Managed = true;
-                        rule.ResetHysteresis();
                     }
                     else rule.Managed = false;
                     SaveRules();
@@ -884,7 +763,7 @@ namespace ThermoControl
             foreach (Reading r in ctl)
             {
                 CheckBox cb = speedChecks[r.Id];
-                NumericUpDown nud = speedSpins[r.Id];
+                LedSpin nud = speedSpins[r.Id];
                 FanRule rule;
                 bool managed = rules.TryGetValue(r.Id, out rule) && rule.Managed;
                 if (cb.Checked != managed) cb.Checked = managed;
@@ -894,7 +773,7 @@ namespace ThermoControl
                 if (manual) show = (decimal)rule.Manual;
                 else if (managed) show = (decimal)rule.Target;
                 else show = r.Value.HasValue ? (decimal)Math.Round(Math.Max(0f, Math.Min(100f, r.Value.Value))) : 0;
-                if (!(manual && nud.Focused) && nud.Value != show) nud.Value = show;
+                if (!(manual && nud.ContainsFocus) && nud.Value != show) nud.Value = show;
             }
             syncingSpeeds = false;
         }
@@ -912,7 +791,7 @@ namespace ThermoControl
 
         void ShowConfig()
         {
-            using (Form f = new Form())
+            using (CarbonForm f = new CarbonForm())
             {
                 f.Text = "Configure";
                 f.Font = Font;
@@ -922,21 +801,20 @@ namespace ThermoControl
                 f.MinimizeBox = false;
                 f.ShowInTaskbar = false;
                 f.StartPosition = FormStartPosition.CenterParent;
-                f.ClientSize = new Size(S(480), S(404));
+                f.ClientSize = new Size(S(776), S(502));
 
                 Label l1 = new Label();
                 l1.Text = "Update interval (seconds):";
                 l1.SetBounds(S(12), S(15), S(170), S(16));
-                NumericUpDown nud = new NumericUpDown();
-                nud.Minimum = 1; nud.Maximum = 60;
+                LedSpin nud = new LedSpin();
+                nud.Maximum = 60; nud.Minimum = 1;
                 nud.Value = Math.Max(1, Math.Min(60, monitor.IntervalMs / 1000));
                 nud.SetBounds(S(190), S(12), S(56), S(21));
 
                 Label l2 = new Label();
                 l2.Text = "Temperature in tray icon:";
                 l2.SetBounds(S(12), S(45), S(170), S(16));
-                ComboBox cb = new ComboBox();
-                cb.DropDownStyle = ComboBoxStyle.DropDownList;
+                LedCombo cb = new LedCombo();
                 cb.SetBounds(S(12), S(63), S(306), S(21));
                 List<string> ids = new List<string>();
                 Reading current = TrayReading();
@@ -948,119 +826,193 @@ namespace ThermoControl
                     if (current != null && r.Id == current.Id) cb.SelectedIndex = cb.Items.Count - 1;
                 }
 
-                CheckBox cStart = new CheckBox();
+                LedCheck cStart = new LedCheck();
                 cStart.Text = "Start minimized to tray";
                 cStart.Checked = settings.GetBool("startmin", false);
                 cStart.SetBounds(S(12), S(92), S(300), S(18));
 
-                CheckBox cNet = new CheckBox();
+                LedCheck cNet = new LedCheck();
                 cNet.Text = "Monitor network adapters (applies after restart)";
                 cNet.Checked = settings.GetBool("network", false);
                 cNet.SetBounds(S(12), S(113), S(310), S(18));
 
-                Button ok = new Button();
+                LedButton ok = new LedButton();
                 ok.Text = "OK";
                 ok.DialogResult = DialogResult.OK;
-                ok.SetBounds(S(312), S(372), S(75), S(24));
-                Button cancel = new Button();
+                ok.SetBounds(S(560), S(458), S(100), S(36));
+                LedButton cancel = new LedButton();
                 cancel.Text = "Cancel";
                 cancel.DialogResult = DialogResult.Cancel;
-                cancel.SetBounds(S(393), S(372), S(75), S(24));
+                cancel.SetBounds(S(668), S(458), S(100), S(36));
                 f.AcceptButton = ok;
                 f.CancelButton = cancel;
 
-                TabControl ct = new TabControl();
-                ct.SetBounds(S(8), S(8), S(464), S(356));
-                TabPage pFans = NewPage("Fan control");
-                TabPage pOpts = NewPage("Options");
-                ct.TabPages.Add(pFans);
-                ct.TabPages.Add(pOpts);
+                CarbonTabs ct = new CarbonTabs();
+                ct.SetBounds(S(8), S(8), S(760), S(446));
+                CarbonPanel pFans = ct.AddPage("Fan control");
+                CarbonPanel pOpts = ct.AddPage("Options");
                 pOpts.Controls.AddRange(new Control[] { l1, nud, l2, cb, cStart, cNet });
 
-                // ---- fan control page: curves are edited on copies and committed on OK
+                // ---- fan control page: sensor -> curve -> fans; edited on copies and committed on OK
                 List<Reading> ctl = new List<Reading>();
                 foreach (Reading r in last) if (r.Controllable) ctl.Add(r);
                 List<Reading> temps = LiveTemps();
-                Dictionary<string, FanRule> edit = new Dictionary<string, FanRule>();
-                foreach (Reading r in ctl) edit[r.Id] = GetRule(r.Id).Clone();
 
-                ListBox lb = new ListBox();
-                lb.IntegralHeight = false;
-                lb.SetBounds(S(8), S(8), S(140), S(262));
-                foreach (Reading r in ctl) lb.Items.Add(Label(r));
+                List<string> sensorIds = new List<string>();
+                List<string> sensorNames = new List<string>();
+                List<float?> sensorTemps = new List<float?>();
+                foreach (Reading r in temps)
+                {
+                    sensorIds.Add(r.Id);
+                    sensorNames.Add(Label(r) + "  (" + r.Hardware + ")");
+                    sensorTemps.Add(r.Value);
+                }
+                foreach (string id in curves.Keys)      // keep curves of sensors that are missing right now
+                    if (!sensorIds.Contains(id))
+                    {
+                        sensorIds.Add(id);
+                        sensorNames.Add("not available: " + id);
+                        sensorTemps.Add(null);
+                    }
+                Dictionary<string, SensorCurve> edit = new Dictionary<string, SensorCurve>();
+                foreach (string id in sensorIds)
+                {
+                    SensorCurve c;
+                    if (curves.TryGetValue(id, out c)) c = c.Clone();
+                    else { c = new SensorCurve(); c.TempId = id; }
+                    edit[id] = c;
+                }
+                Func<int, string> sensorItem = delegate(int i)
+                {
+                    string name = i < temps.Count ? Label(temps[i]) : sensorNames[i];
+                    return (edit[sensorIds[i]].Fans.Count > 0 ? "\u25CF " : "    ") + name;
+                };
 
-                Label lt = new Label();
-                lt.Text = "Speed follows this temperature:";
-                lt.SetBounds(S(156), S(8), S(292), S(16));
-                ComboBox cbT = new ComboBox();
-                cbT.DropDownStyle = ComboBoxStyle.DropDownList;
-                cbT.SetBounds(S(156), S(26), S(292), S(21));
-                cbT.Items.Add("(none - manual percentage only)");
-                foreach (Reading r in temps) cbT.Items.Add(Label(r) + "  (" + r.Hardware + ")");
+                Label ls = new Label();
+                ls.Text = "Temperature sensor:";
+                ls.SetBounds(S(8), S(8), S(210), S(16));
+                ScreenList lb = new ScreenList();
+                lb.SetBounds(S(8), S(26), S(210), S(270));
+                Func<List<ScreenRow>> sensorRows = delegate
+                {
+                    List<ScreenRow> rows = new List<ScreenRow>();
+                    for (int i = 0; i < sensorIds.Count; i++)
+                    {
+                        ScreenRow row = new ScreenRow();
+                        row.Id = sensorIds[i];
+                        row.Text = sensorItem(i);
+                        row.Tip = sensorNames[i];
+                        if (sensorTemps[i].HasValue) row.Values = new string[] { Fmt.Value(SensorType.Temperature, sensorTemps[i], true) };
+                        rows.Add(row);
+                    }
+                    return rows;
+                };
+                lb.SetRows(sensorRows());
 
+                Label lc = new Label();
+                lc.AutoEllipsis = true;
+                lc.SetBounds(S(226), S(8), S(340), S(16));
                 CurveEditor ce = new CurveEditor();
                 ce.Font = Font;
-                ce.SetBounds(S(156), S(54), S(292), S(216));
+                ce.SetBounds(S(226), S(26), S(340), S(270));
+
+                Label lfans = new Label();
+                lfans.Text = "Fans using this curve:";
+                lfans.SetBounds(S(574), S(8), S(154), S(16));
+                ScreenList clb = new ScreenList();
+                clb.Checkable = true;
+                clb.SetBounds(S(574), S(26), S(154), S(270));
+                Func<SensorCurve, List<ScreenRow>> fanRows = delegate(SensorCurve c)
+                {
+                    List<ScreenRow> rows = new List<ScreenRow>();
+                    foreach (Reading r in ctl)
+                    {
+                        ScreenRow row = new ScreenRow();
+                        row.Id = r.Id;
+                        row.Text = Label(r);
+                        row.Tip = r.Hardware + " - " + r.Name;
+                        row.Checked = c != null && c.Fans.Contains(r.Id);
+                        rows.Add(row);
+                    }
+                    return rows;
+                };
+                clb.SetRows(fanRows(null));
+
+                Label also = new Label();
+                also.AutoEllipsis = true;
+                also.SetBounds(S(8), S(302), S(720), S(16));
 
                 Label hint = new Label();
-                hint.ForeColor = SystemColors.GrayText;
-                hint.Text = "Drag a point to move it. Double-click adds a point, right-click removes one.\n" +
-                            "A curve is used for fans ticked on the Readings tab while \"Automatic fan speed\" is on. " +
-                            "Speed rises at once and falls after the temperature drops by 2°C.";
-                hint.SetBounds(S(8), S(276), S(440), S(48));
+                hint.ForeColor = Theme.Engraving;
+                hint.Text = "Drag a point to move it. Double-click adds a point, right-click removes one. \u25CF = sensor drives a fan.\n" +
+                            "A fan can follow several sensors; the highest speed wins. Assigning a fan also takes control of it " +
+                            "and turns on \"Automatic fan speed\". Speed falls after the temperature drops by 2\u00B0C.";
+                hint.SetBounds(S(8), S(322), S(720), S(44));
 
-                bool loading = false;
+                MethodInvoker showAlso = delegate
+                {
+                    string text = "";
+                    int fi = clb.SelectedIndex, si = lb.SelectedIndex;
+                    if (fi >= 0 && si >= 0)
+                    {
+                        List<string> others = new List<string>();
+                        for (int i = 0; i < sensorIds.Count; i++)
+                            if (i != si && edit[sensorIds[i]].Fans.Contains(ctl[fi].Id))
+                                others.Add(i < temps.Count ? Label(temps[i]) : sensorNames[i]);
+                        if (others.Count > 0) text = Label(ctl[fi]) + " also follows: " + string.Join(", ", others.ToArray());
+                    }
+                    also.Text = text;
+                };
                 lb.SelectedIndexChanged += delegate
                 {
-                    if (lb.SelectedIndex < 0) return;
-                    FanRule er = edit[ctl[lb.SelectedIndex].Id];
-                    loading = true;
-                    int sel = 0;
-                    for (int i = 0; i < temps.Count; i++) if (temps[i].Id == er.TempId) sel = i + 1;
-                    cbT.SelectedIndex = sel;
-                    loading = false;
-                    ce.Points = er.Curve;
-                    ce.Enabled = sel > 0;
-                    ce.Marker = sel > 0 ? temps[sel - 1].Value : null;
-                    ce.Invalidate();
+                    int i = lb.SelectedIndex;
+                    if (i < 0) return;
+                    SensorCurve c = edit[sensorIds[i]];
+                    lc.Text = sensorNames[i];
+                    ce.Points = c.Points;
+                    ce.Marker = sensorTemps[i];
+                    clb.SetRows(fanRows(c));
+                    showAlso();
                 };
-                cbT.SelectedIndexChanged += delegate
+                clb.SelectedIndexChanged += delegate { showAlso(); };
+                clb.CheckChanged += delegate(int k)
                 {
-                    if (loading || lb.SelectedIndex < 0) return;
-                    FanRule er = edit[ctl[lb.SelectedIndex].Id];
-                    er.TempId = cbT.SelectedIndex > 0 ? temps[cbT.SelectedIndex - 1].Id : "";
-                    ce.Enabled = cbT.SelectedIndex > 0;
-                    ce.Marker = cbT.SelectedIndex > 0 ? temps[cbT.SelectedIndex - 1].Value : null;
-                    ce.Invalidate();
+                    int i = lb.SelectedIndex;
+                    if (i < 0) return;
+                    SensorCurve c = edit[sensorIds[i]];
+                    c.Fans.Remove(ctl[k].Id);
+                    if (clb.Rows[k].Checked) c.Fans.Add(ctl[k].Id);
+                    lb.SetRows(sensorRows());       // update the dot
                 };
 
-                if (ctl.Count == 0)
+                if (ctl.Count == 0 || sensorIds.Count == 0)
                 {
                     Label none = new Label();
-                    none.Text = "No controllable fans were found.";
+                    none.Text = ctl.Count == 0 ? "No controllable fans were found." : "No temperature sensors were found.";
                     none.SetBounds(S(8), S(8), S(440), S(20));
                     pFans.Controls.Add(none);
                 }
                 else
                 {
-                    pFans.Controls.AddRange(new Control[] { lb, lt, cbT, ce, hint });
-                    lb.SelectedIndex = 0;
+                    pFans.Controls.AddRange(new Control[] { ls, lb, lc, ce, lfans, clb, also, hint });
+                    int start = 0;
+                    for (int i = sensorIds.Count - 1; i >= 0; i--) if (edit[sensorIds[i]].Fans.Count > 0) start = i;
+                    lb.SelectedIndex = start;
                 }
 
+                // labels sit on the carbon; shift the content clear of the screws
+                foreach (CarbonPanel page in ct.Pages)
+                    foreach (Control c in page.Controls)
+                    {
+                        c.Location = new Point(c.Left + S(6), c.Top + S(14));
+                        if (c is Label) c.BackColor = Color.Transparent;
+                    }
                 f.Controls.AddRange(new Control[] { ct, ok, cancel });
 
                 if (f.ShowDialog(this) != DialogResult.OK) return;
 
-                foreach (KeyValuePair<string, FanRule> kv in edit)
-                {
-                    FanRule real = GetRule(kv.Key);
-                    real.TempId = kv.Value.TempId;
-                    real.Curve = kv.Value.Curve;
-                    real.ResetHysteresis();
-                }
-                SaveRules();
-                ApplyFanControl();
-                SyncSpeeds();
+                nud.Commit();
+                CommitCurves(edit, ctl);
 
                 monitor.IntervalMs = (int)nud.Value * 1000;
                 chart.IntervalMs = monitor.IntervalMs;
@@ -1071,6 +1023,49 @@ namespace ThermoControl
                 settings.Save();
                 UpdateTray();
             }
+        }
+
+        /// <summary>Takes over newly assigned fans and releases fans that no curve uses any more.</summary>
+        void CommitCurves(Dictionary<string, SensorCurve> edit, List<Reading> ctl)
+        {
+            List<Reading> added = new List<Reading>(), removed = new List<Reading>();
+            foreach (Reading r in ctl)
+            {
+                bool before = false, after = false, gained = false;
+                foreach (SensorCurve c in curves.Values) before |= c.Fans.Contains(r.Id);
+                foreach (SensorCurve c in edit.Values)
+                {
+                    if (!c.Fans.Contains(r.Id)) continue;
+                    after = true;
+                    SensorCurve old;
+                    gained |= !curves.TryGetValue(c.TempId, out old) || !old.Fans.Contains(r.Id);
+                }
+                if (gained) added.Add(r);
+                else if (before && !after) removed.Add(r);
+            }
+
+            curves.Clear();
+            foreach (SensorCurve c in edit.Values) if (c.InUse) curves[c.TempId] = c;
+
+            foreach (Reading r in removed) GetRule(r.Id).Managed = false;
+            bool took = false;
+            foreach (Reading r in added)
+            {
+                FanRule rule = GetRule(r.Id);
+                if (!rule.Managed)
+                {
+                    if (!ConfirmTakeControl()) break;
+                    Reading now;
+                    if (lastById.TryGetValue(r.Id, out now) && now.Value.HasValue)
+                        rule.Manual = (float)Math.Round(now.Value.Value);
+                    rule.Managed = true;
+                }
+                took = true;
+            }
+            SaveRules();
+            if (took) chkAuto.Checked = true;
+            ApplyFanControl();
+            SyncSpeeds();
         }
 
         // ---------------------------------------------------------------- window lifetime

@@ -8,20 +8,52 @@ using System.Windows.Forms;
 
 namespace ThermoControl
 {
-    /// <summary>How one fan control is driven.</summary>
+    /// <summary>How one fan control is driven. The curves belong to the temperature sensors.</summary>
     public sealed class FanRule
     {
         public string Id = "";
         public bool Managed;                 // false = left to BIOS / other software
-        public float Manual = 50f;           // percent used when automatic mode is off or no curve is set
-        public string TempId = "";           // temperature the curve follows; empty = manual only
-        public List<PointF> Curve = DefaultCurve();
+        public float Manual = 50f;           // percent used when automatic mode is off or no curve uses the fan
         public float Target;                 // last computed duty
+
+        // settings written by version 1.1 kept a curve per fan; only read to convert them
+        public string OldTempId = "";
+        public List<PointF> OldCurve;
+
+        public string Serialize()
+        {
+            return Id + "|" + (Managed ? "1" : "0") + "|" + Manual.ToString("F0", CultureInfo.InvariantCulture);
+        }
+
+        public static FanRule Parse(string s)
+        {
+            string[] p = s.Split('|');
+            if (p.Length < 3 || p[0].Length == 0) return null;
+            FanRule r = new FanRule();
+            r.Id = p[0];
+            r.Managed = p[1] == "1";
+            float f;
+            if (float.TryParse(p[2], NumberStyles.Float, CultureInfo.InvariantCulture, out f)) r.Manual = Math.Max(0f, Math.Min(100f, f));
+            if (p.Length >= 5 && p[3].Length > 0)
+            {
+                r.OldTempId = p[3];
+                r.OldCurve = SensorCurve.ParsePoints(p[4]);
+            }
+            return r;
+        }
+    }
+
+    /// <summary>The fan curve of one temperature sensor and the fans that follow it.</summary>
+    public sealed class SensorCurve
+    {
+        public string TempId = "";
+        public List<PointF> Points = DefaultPoints();
+        public List<string> Fans = new List<string>();
         float effTemp = float.NaN;
 
         public const float Hysteresis = 2f;
 
-        public static List<PointF> DefaultCurve()
+        public static List<PointF> DefaultPoints()
         {
             List<PointF> c = new List<PointF>();
             c.Add(new PointF(35, 25));
@@ -37,7 +69,7 @@ namespace ThermoControl
         public float Evaluate(float temp)
         {
             if (float.IsNaN(effTemp) || temp > effTemp || temp <= effTemp - Hysteresis) effTemp = temp;
-            return Interpolate(Curve, effTemp);
+            return Interpolate(Points, effTemp);
         }
 
         public static float Interpolate(List<PointF> c, float t)
@@ -54,41 +86,58 @@ namespace ThermoControl
             return c[c.Count - 1].Y;
         }
 
-        public FanRule Clone()
+        /// <summary>Worth storing: it drives a fan or was changed by the user.</summary>
+        public bool InUse
         {
-            FanRule r = new FanRule();
-            r.Id = Id; r.Managed = Managed; r.Manual = Manual; r.TempId = TempId;
-            r.Curve = new List<PointF>(Curve);
-            return r;
+            get
+            {
+                if (Fans.Count > 0) return true;
+                List<PointF> d = DefaultPoints();
+                if (d.Count != Points.Count) return true;
+                for (int i = 0; i < d.Count; i++) if (d[i] != Points[i]) return true;
+                return false;
+            }
+        }
+
+        public SensorCurve Clone()
+        {
+            SensorCurve c = new SensorCurve();
+            c.TempId = TempId;
+            c.Points = new List<PointF>(Points);
+            c.Fans = new List<string>(Fans);
+            return c;
         }
 
         public string Serialize()
         {
             CultureInfo inv = CultureInfo.InvariantCulture;
             StringBuilder sb = new StringBuilder();
-            sb.Append(Id).Append('|').Append(Managed ? "1" : "0").Append('|')
-              .Append(Manual.ToString("F0", inv)).Append('|').Append(TempId).Append('|');
-            for (int i = 0; i < Curve.Count; i++)
+            sb.Append(TempId).Append('|');
+            for (int i = 0; i < Points.Count; i++)
             {
                 if (i > 0) sb.Append(';');
-                sb.Append(Curve[i].X.ToString("F0", inv)).Append(':').Append(Curve[i].Y.ToString("F0", inv));
+                sb.Append(Points[i].X.ToString("F0", inv)).Append(':').Append(Points[i].Y.ToString("F0", inv));
             }
+            sb.Append('|').Append(string.Join(",", Fans.ToArray()));
             return sb.ToString();
         }
 
-        public static FanRule Parse(string s)
+        public static SensorCurve Parse(string s)
+        {
+            string[] p = s.Split('|');
+            if (p.Length < 3 || p[0].Length == 0) return null;
+            SensorCurve c = new SensorCurve();
+            c.TempId = p[0];
+            c.Points = ParsePoints(p[1]);
+            c.Fans.AddRange(p[2].Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
+            return c;
+        }
+
+        public static List<PointF> ParsePoints(string s)
         {
             CultureInfo inv = CultureInfo.InvariantCulture;
-            string[] p = s.Split('|');
-            if (p.Length < 5 || p[0].Length == 0) return null;
-            FanRule r = new FanRule();
-            r.Id = p[0];
-            r.Managed = p[1] == "1";
-            float f;
-            if (float.TryParse(p[2], NumberStyles.Float, inv, out f)) r.Manual = Math.Max(0f, Math.Min(100f, f));
-            r.TempId = p[3];
             List<PointF> c = new List<PointF>();
-            foreach (string pair in p[4].Split(';'))
+            foreach (string pair in s.Split(';'))
             {
                 string[] xy = pair.Split(':');
                 float x, y;
@@ -96,12 +145,58 @@ namespace ThermoControl
                     float.TryParse(xy[1], NumberStyles.Float, inv, out y))
                     c.Add(new PointF(x, Math.Max(0f, Math.Min(100f, y))));
             }
-            if (c.Count >= 2)
+            if (c.Count < 2) return DefaultPoints();
+            c.Sort(delegate(PointF a, PointF b) { return a.X.CompareTo(b.X); });
+            return c;
+        }
+
+        /// <summary>
+        /// Percent wanted for a fan: the highest of all curves it follows, null if it follows none.
+        /// A lost temperature sensor must never leave a fan slow.
+        /// </summary>
+        public static float? Demand(IEnumerable<SensorCurve> curves, string fanId, Func<string, float?> temperature)
+        {
+            float? result = null;
+            foreach (SensorCurve c in curves)
             {
-                c.Sort(delegate(PointF a, PointF b) { return a.X.CompareTo(b.X); });
-                r.Curve = c;
+                if (!c.Fans.Contains(fanId)) continue;
+                float? t = temperature(c.TempId);
+                float v = t.HasValue ? c.Evaluate(t.Value) : 100f;
+                if (!result.HasValue || v > result.Value) result = v;
             }
-            return r;
+            return result;
+        }
+
+        /// <summary>Converts per-fan curves; fans that shared a sensor get the faster of their curves.</summary>
+        public static List<SensorCurve> FromOldRules(IEnumerable<FanRule> rules)
+        {
+            Dictionary<string, SensorCurve> byTemp = new Dictionary<string, SensorCurve>();
+            foreach (FanRule r in rules)
+            {
+                if (r.OldTempId.Length == 0) continue;
+                SensorCurve c;
+                if (!byTemp.TryGetValue(r.OldTempId, out c))
+                {
+                    c = new SensorCurve();
+                    c.TempId = r.OldTempId;
+                    c.Points = new List<PointF>(r.OldCurve);
+                    byTemp[c.TempId] = c;
+                }
+                else c.Points = Faster(c.Points, r.OldCurve);
+                c.Fans.Add(r.Id);
+            }
+            return new List<SensorCurve>(byTemp.Values);
+        }
+
+        static List<PointF> Faster(List<PointF> a, List<PointF> b)
+        {
+            SortedDictionary<float, float> points = new SortedDictionary<float, float>();
+            foreach (List<PointF> list in new List<PointF>[] { a, b })
+                foreach (PointF p in list)
+                    points[p.X] = Math.Max(Interpolate(a, p.X), Interpolate(b, p.X));
+            List<PointF> result = new List<PointF>();
+            foreach (KeyValuePair<float, float> kv in points) result.Add(new PointF(kv.Key, kv.Value));
+            return result;
         }
     }
 
@@ -117,7 +212,7 @@ namespace ThermoControl
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-            BackColor = Color.White;
+            BackColor = Theme.ScreenBack;
         }
 
         /// <summary>The list is edited in place.</summary>
@@ -139,7 +234,7 @@ namespace ThermoControl
             get
             {
                 int fh = Font.Height;
-                return new Rectangle(fh * 3, fh / 2 + 2, Width - fh * 3 - 10, Height - fh * 2 - 6);
+                return new Rectangle(fh * 3, fh / 2 + 2, Width - fh * 3 - 18, Height - fh * 2 - 6);
             }
         }
 
@@ -215,20 +310,19 @@ namespace ThermoControl
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.Clear(Enabled ? BackColor : SystemColors.Control);
-            ControlPaint.DrawBorder3D(g, ClientRectangle, Border3DStyle.SunkenOuter);
+            Theme.Screen(g, ClientRectangle);
             Rectangle r = Plot;
             if (r.Width < 20 || r.Height < 20) return;
             int fh = Font.Height;
 
-            using (Pen grid = new Pen(Color.FromArgb(225, 225, 225)))
+            using (Pen grid = new Pen(Theme.ScreenGrid))
             {
                 for (int p = 0; p <= 100; p += 25)
                 {
                     int y = r.Bottom - r.Height * p / 100;
                     g.DrawLine(grid, r.Left, y, r.Right, y);
                     TextRenderer.DrawText(g, p + "%", Font, new Rectangle(0, y - fh / 2, r.Left - 4, fh),
-                        SystemColors.ControlText, TextFormatFlags.Right | TextFormatFlags.NoPadding);
+                        Theme.ScreenDim, TextFormatFlags.Right | TextFormatFlags.NoPadding);
                 }
                 for (int t = (int)MinT; t <= (int)MaxT; t += 20)
                 {
@@ -236,17 +330,17 @@ namespace ThermoControl
                     g.DrawLine(grid, x, r.Top, x, r.Bottom);
                     string s = t + "°";
                     Size ts = TextRenderer.MeasureText(s, Font);
-                    TextRenderer.DrawText(g, s, Font, new Point(x - ts.Width / 2, r.Bottom + 2), SystemColors.ControlText);
+                    TextRenderer.DrawText(g, s, Font, new Point(x - ts.Width / 2, r.Bottom + 2), Theme.ScreenDim);
                 }
             }
-            g.DrawRectangle(Pens.Gray, r);
+            using (Pen frame = new Pen(Theme.ScreenGrid)) g.DrawRectangle(frame, r);
             if (points.Count == 0) return;
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
             if (marker.HasValue && marker.Value >= MinT && marker.Value <= MaxT)
             {
                 float mx = r.Left + (marker.Value - MinT) / (MaxT - MinT) * r.Width;
-                using (Pen mp = new Pen(Color.FromArgb(230, 140, 0), 1f))
+                using (Pen mp = new Pen(Theme.Warning, 1f))
                 {
                     mp.DashStyle = DashStyle.Dash;
                     g.DrawLine(mp, mx, r.Top, mx, r.Bottom);
@@ -257,23 +351,25 @@ namespace ThermoControl
             line.Add(new PointF(r.Left, ToScreen(points[0]).Y));
             foreach (PointF p in points) line.Add(ToScreen(p));
             line.Add(new PointF(r.Right, ToScreen(points[points.Count - 1]).Y));
-            Color c = Enabled ? Color.FromArgb(30, 110, 220) : Color.Gray;
+            Color c = Enabled ? Theme.ScreenText : Theme.ScreenDim;
+            using (Pen halo = new Pen(Color.FromArgb(50, c), 6f)) { halo.LineJoin = LineJoin.Round; g.DrawLines(halo, line.ToArray()); }
             using (Pen pen = new Pen(c, 2f)) g.DrawLines(pen, line.ToArray());
             using (SolidBrush b = new SolidBrush(c))
+            using (SolidBrush hole = new SolidBrush(Theme.ScreenBack))
                 for (int i = 0; i < points.Count; i++)
                 {
                     PointF s = ToScreen(points[i]);
                     float rad = i == drag ? 6f : 4.5f;
-                    g.FillEllipse(Brushes.White, s.X - rad, s.Y - rad, rad * 2, rad * 2);
-                    g.FillEllipse(b, s.X - rad + 1.5f, s.Y - rad + 1.5f, rad * 2 - 3, rad * 2 - 3);
-                    using (Pen pen = new Pen(c, 1.2f)) g.DrawEllipse(pen, s.X - rad, s.Y - rad, rad * 2, rad * 2);
+                    g.FillEllipse(hole, s.X - rad, s.Y - rad, rad * 2, rad * 2);
+                    g.FillEllipse(b, s.X - rad + 2f, s.Y - rad + 2f, rad * 2 - 4, rad * 2 - 4);
+                    using (Pen pen = new Pen(i == drag ? Theme.Led : c, 1.4f)) g.DrawEllipse(pen, s.X - rad, s.Y - rad, rad * 2, rad * 2);
                 }
 
             if (drag >= 0)
             {
                 string t = points[drag].X.ToString("F0", CultureInfo.InvariantCulture) + "°C  →  " +
                            points[drag].Y.ToString("F0", CultureInfo.InvariantCulture) + "%";
-                TextRenderer.DrawText(g, t, Font, new Point(r.Left + 6, r.Top + 4), SystemColors.ControlText, Color.White);
+                TextRenderer.DrawText(g, t, Font, new Point(r.Left + 6, r.Top + 4), Theme.Warning, Theme.ScreenBack);
             }
         }
     }

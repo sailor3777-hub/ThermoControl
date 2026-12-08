@@ -63,6 +63,8 @@ namespace ThermoControl
         readonly Dictionary<string, float?> targets = new Dictionary<string, float?>();
         readonly Dictionary<string, float> applied = new Dictionary<string, float>();
         int loops;
+        // AMD cards whose fan the library cannot set; keyed by the library's control id
+        readonly Dictionary<string, AmdFan> amdFans = new Dictionary<string, AmdFan>();
 
         /// <summary>percent = wanted fan duty, or null to hand the fan back to BIOS/driver control.</summary>
         public void SetTarget(string id, float? percent)
@@ -81,11 +83,14 @@ namespace ThermoControl
                 if (!controls.TryGetValue(kv.Key, out s) || s.Control == null) continue;
                 try
                 {
+                    AmdFan amd;
+                    amdFans.TryGetValue(kv.Key, out amd);
                     if (!kv.Value.HasValue)
                     {
-                        if (applied.ContainsKey(kv.Key))
+                        // amd.Taken without an entry in applied: left over from a run that was killed
+                        if (applied.ContainsKey(kv.Key) || (amd != null && amd.Taken))
                         {
-                            s.Control.SetDefault();
+                            if (amd != null) amd.Restore(); else s.Control.SetDefault();
                             applied.Remove(kv.Key);
                         }
                         continue;
@@ -94,7 +99,7 @@ namespace ThermoControl
                     float a;
                     if (reassert || !applied.TryGetValue(kv.Key, out a) || Math.Abs(a - v) >= 0.5f)
                     {
-                        s.Control.SetSoftware(v);
+                        if (amd != null) amd.Set(v); else s.Control.SetSoftware(v);
                         applied[kv.Key] = v;
                     }
                 }
@@ -107,9 +112,15 @@ namespace ThermoControl
 
         void RestoreDefaults()
         {
+            foreach (AmdFan amd in amdFans.Values)
+            {
+                try { amd.Restore(); } catch { }
+                amd.Dispose();
+            }
             foreach (string id in new List<string>(applied.Keys))
             {
                 ISensor s;
+                if (amdFans.ContainsKey(id)) continue;
                 if (!controls.TryGetValue(id, out s) || s.Control == null) continue;
                 try { s.Control.SetDefault(); } catch { }
             }
@@ -269,7 +280,11 @@ namespace ThermoControl
                 if (r.TypeName == "Control")
                 {
                     try { r.Controllable = s.Control != null; } catch { }
-                    if (r.Controllable) controls[r.Id] = s;
+                    if (r.Controllable)
+                    {
+                        if (hwType == "GpuAmd" && !controls.ContainsKey(r.Id)) OpenAmdFan(r.Id, h.Name);
+                        controls[r.Id] = s;
+                    }
                 }
                 mine.Add(r);
             }
@@ -286,6 +301,21 @@ namespace ThermoControl
             list.AddRange(mine);
 
             foreach (IHardware sub in h.SubHardware) Walk(sub, prefix, list);
+        }
+
+        void OpenAmdFan(string id, string gpuName)
+        {
+            try
+            {
+                AmdFan amd = AmdFan.Open(gpuName);
+                if (amd == null) return;
+                amdFans[id] = amd;
+                Say("GPU fan via AMD ADLX (" + amd.SpeedRange.Min + "-" + amd.SpeedRange.Max + " %)");
+            }
+            catch (Exception ex)
+            {
+                Say("AMD ADLX not used: " + ex.Message);
+            }
         }
 
         public void Dispose()

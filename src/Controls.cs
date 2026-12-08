@@ -25,26 +25,24 @@ namespace ThermoControl
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.Clear(BackColor);
+            Theme.Screen(g, ClientRectangle);
             int n = values.Length;
             if (n == 0) return;
             float gap = 2f;
-            float w = Math.Min(Height * 1.2f, (Width - gap * (n - 1)) / n);
-            if (w < 3) w = 3;
-            using (Pen border = new Pen(Color.FromArgb(120, 120, 120)))
-            using (SolidBrush fill = new SolidBrush(Color.FromArgb(0, 170, 0)))
-            using (SolidBrush hot = new SolidBrush(Color.FromArgb(220, 60, 0)))
+            float w = Math.Min(Height * 1.2f, (Width - 4 - gap * (n - 1)) / n);
+            if (w < 2) w = 2;
+            using (SolidBrush off = new SolidBrush(Theme.ScreenGrid))
+            using (SolidBrush fill = new SolidBrush(Theme.ScreenText))
+            using (SolidBrush hot = new SolidBrush(Theme.LedRed))
             {
                 for (int i = 0; i < n; i++)
                 {
-                    float x = i * (w + gap);
-                    RectangleF box = new RectangleF(x, 0, w - 1, Height - 1);
-                    g.FillRectangle(Brushes.White, box);
+                    RectangleF box = new RectangleF(2 + i * (w + gap), 2, w, Height - 4);
+                    g.FillRectangle(off, box);
                     float v = Math.Max(0f, Math.Min(100f, values[i]));
-                    float h = (box.Height - 2) * v / 100f;
+                    float h = box.Height * v / 100f;
                     if (v > 0 && h < 1) h = 1;
-                    g.FillRectangle(v >= 90f ? hot : fill, box.X + 1, box.Bottom - 1 - h, box.Width - 1, h);
-                    g.DrawRectangle(border, box.X, box.Y, box.Width, box.Height);
+                    g.FillRectangle(v >= 90f ? hot : fill, box.X, box.Bottom - h, box.Width, h);
                 }
             }
         }
@@ -64,7 +62,7 @@ namespace ThermoControl
 
         public int ItemCount { get { return items.Count; } }
 
-        int RowHeight { get { return Font.Height + 2; } }
+        int RowHeight { get { return Math.Max(Font.Height, Theme.Digits.Height) + 2; } }
 
         public int PreferredHeightFor(int count)
         {
@@ -77,7 +75,7 @@ namespace ThermoControl
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.Clear(BackColor);
+            Theme.PaintBehind(this, g);
             int gap = 4;
             int colW = (Width - gap * (Columns - 1)) / Columns;
             int rows = Math.Max(1, (items.Count + Columns - 1) / Columns);
@@ -85,19 +83,19 @@ namespace ThermoControl
             for (int c = 0; c < Columns; c++)
             {
                 Rectangle box = new Rectangle(c * (colW + gap), 0, colW, Height);
-                ControlPaint.DrawBorder3D(g, box, Border3DStyle.SunkenOuter);
+                Theme.Screen(g, box);
                 for (int r = 0; r < rows; r++)
                 {
                     int i = c * rows + r;
                     if (i >= items.Count) break;
                     int y = box.Y + 4 + r * rowH;
                     if (y + rowH > box.Bottom) break;
-                    Size vs = TextRenderer.MeasureText(g, items[i][1], Font, Size.Empty, TextFormatFlags.NoPadding);
+                    Size vs = TextRenderer.MeasureText(g, items[i][1], Theme.Digits, Size.Empty, TextFormatFlags.NoPadding);
                     Rectangle vr = new Rectangle(box.Right - 5 - vs.Width, y, vs.Width, rowH);
                     Rectangle lr = new Rectangle(box.X + 5, y, Math.Max(0, vr.X - box.X - 9), rowH);
-                    TextRenderer.DrawText(g, items[i][0], Font, lr, ForeColor,
+                    TextRenderer.DrawText(g, items[i][0], Font, lr, Theme.ScreenDim,
                         TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
-                    TextRenderer.DrawText(g, items[i][1], Font, vr, ForeColor,
+                    TextRenderer.DrawText(g, items[i][1], Theme.Digits, vr, Theme.ScreenText,
                         TextFormatFlags.NoPadding | TextFormatFlags.Left);
                 }
             }
@@ -120,17 +118,17 @@ namespace ThermoControl
 
         public static readonly Color[] Palette = new Color[]
         {
-            Color.FromArgb(220, 40, 40), Color.FromArgb(30, 110, 220), Color.FromArgb(0, 150, 60),
-            Color.FromArgb(230, 140, 0), Color.FromArgb(150, 60, 190), Color.FromArgb(0, 160, 170),
-            Color.FromArgb(200, 60, 140), Color.FromArgb(120, 120, 0), Color.FromArgb(90, 90, 90),
-            Color.FromArgb(140, 80, 30)
+            Color.FromArgb(141, 255, 196), Color.FromArgb(25, 200, 255), Color.FromArgb(255, 176, 32),
+            Color.FromArgb(255, 80, 80), Color.FromArgb(200, 140, 255), Color.FromArgb(255, 240, 90),
+            Color.FromArgb(255, 120, 200), Color.FromArgb(120, 160, 255), Color.FromArgb(220, 220, 220),
+            Color.FromArgb(220, 150, 90)
         };
 
         public ChartPanel()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-            BackColor = Color.White;
+            BackColor = Theme.ScreenBack;
         }
 
         public void SetSeries(List<ChartSeries> list, string unitText)
@@ -143,13 +141,12 @@ namespace ThermoControl
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.Clear(BackColor);
-            ControlPaint.DrawBorder3D(g, ClientRectangle, Border3DStyle.SunkenOuter);
+            Theme.Screen(g, ClientRectangle);
 
             if (series.Count == 0)
             {
                 TextRenderer.DrawText(g, "Tick sensors on the left to plot them", Font, ClientRectangle,
-                    SystemColors.GrayText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    Theme.ScreenDim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 return;
             }
 
@@ -171,7 +168,7 @@ namespace ThermoControl
             Rectangle plot = new Rectangle(fh * 4, fh / 2 + 2, Width - fh * 4 - 8, Height - fh * 2 - 4);
             if (plot.Width < 20 || plot.Height < 20) return;
 
-            using (Pen grid = new Pen(Color.FromArgb(225, 225, 225)))
+            using (Pen grid = new Pen(Theme.ScreenGrid))
             {
                 for (int i = 0; i <= 4; i++)
                 {
@@ -180,7 +177,7 @@ namespace ThermoControl
                     float v = min + (max - min) * i / 4f;
                     string t = v.ToString(Math.Abs(max - min) < 5 ? "F2" : "F0", CultureInfo.InvariantCulture);
                     TextRenderer.DrawText(g, t, Font, new Rectangle(0, y - fh / 2, plot.Left - 4, fh),
-                        SystemColors.ControlText, TextFormatFlags.Right | TextFormatFlags.NoPadding);
+                        Theme.ScreenDim, TextFormatFlags.Right | TextFormatFlags.NoPadding);
                 }
                 for (int i = 0; i <= 3; i++)
                 {
@@ -188,14 +185,14 @@ namespace ThermoControl
                     g.DrawLine(grid, x, plot.Top, x, plot.Bottom);
                 }
             }
-            g.DrawRectangle(Pens.Gray, plot);
+            using (Pen frame = new Pen(Theme.ScreenGrid)) g.DrawRectangle(frame, plot);
 
             double totalMin = Ring.Capacity * (IntervalMs / 1000.0) / 60.0;
             TextRenderer.DrawText(g, "-" + totalMin.ToString("F0", CultureInfo.InvariantCulture) + " min", Font,
-                new Point(plot.Left, plot.Bottom + 2), SystemColors.GrayText);
+                new Point(plot.Left, plot.Bottom + 2), Theme.ScreenDim);
             string right = "now" + (unit.Length > 0 ? "  [" + unit + "]" : "");
             Size rs = TextRenderer.MeasureText(right, Font);
-            TextRenderer.DrawText(g, right, Font, new Point(plot.Right - rs.Width, plot.Bottom + 2), SystemColors.GrayText);
+            TextRenderer.DrawText(g, right, Font, new Point(plot.Right - rs.Width, plot.Bottom + 2), Theme.ScreenDim);
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
             float step = plot.Width / (float)(Ring.Capacity - 1);
@@ -220,11 +217,11 @@ namespace ThermoControl
             {
                 if (ly + fh > plot.Bottom) break;
                 Size ts = TextRenderer.MeasureText(s.Label, Font);
-                using (SolidBrush veil = new SolidBrush(Color.FromArgb(200, Color.White)))
+                using (SolidBrush veil = new SolidBrush(Color.FromArgb(210, Theme.ScreenBack)))
                     g.FillRectangle(veil, plot.Left + 4, ly, ts.Width + fh + 4, fh);
                 using (SolidBrush b = new SolidBrush(s.Color))
                     g.FillRectangle(b, plot.Left + 7, ly + fh / 2 - 2, fh - 4, 4);
-                TextRenderer.DrawText(g, s.Label, Font, new Point(plot.Left + fh + 6, ly), SystemColors.ControlText);
+                TextRenderer.DrawText(g, s.Label, Font, new Point(plot.Left + fh + 6, ly), Theme.ScreenText);
                 ly += fh;
             }
         }
@@ -243,9 +240,9 @@ namespace ThermoControl
             ImageList il = new ImageList();
             il.ColorDepth = ColorDepth.Depth32Bit;
             il.ImageSize = new Size(size, size);
-            il.Images.Add(Arrow(size, Color.FromArgb(0, 70, 220), false));
+            il.Images.Add(Arrow(size, Color.FromArgb(25, 200, 255), false));
             il.Images.Add(Check(size));
-            il.Images.Add(Arrow(size, Color.FromArgb(225, 20, 20), true));
+            il.Images.Add(Arrow(size, Color.FromArgb(255, 176, 32), true));
             il.Images.Add(FlameIcon(size));
             return il;
         }
@@ -274,7 +271,7 @@ namespace ThermoControl
         {
             Bitmap b = new Bitmap(s, s);
             using (Graphics g = Graphics.FromImage(b))
-            using (Pen p = new Pen(Color.FromArgb(0, 150, 0), s / 16f * 2.6f))
+            using (Pen p = new Pen(Color.FromArgb(78, 200, 130), s / 16f * 2.6f))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 float u = s / 16f;
